@@ -16,6 +16,16 @@ Website mit zwei Buchprojekten und einem geschützten **Blog Creator**. Die öff
 
 Backend: https://lennox-publishing-neugestaltung.cleanrowan2.chatgpt.site
 
+## Netlify-Forms an Discord senden
+
+`frontend/netlify/functions/discord-form.mjs` nimmt Netlify-Form-Webhooks entgegen und sendet Formularname, Einsendungszeit, Eintrags-ID, Formularfelder und – falls Netlify sie im Webhook-Payload mitliefert – die IP-Adresse als kompaktes Discord-Embed. Nutzer-Erwähnungen sind deaktiviert; überlange Einträge werden gekürzt.
+
+1. In Netlify unter **Site configuration → Environment variables** `DISCORD_WEBHOOK_URL` (Discord-Webhook-URL) und `NETLIFY_FORMS_WEBHOOK_TOKEN` (zufälliges, geheimes Token) setzen. Zum Erzeugen des Tokens eignet sich `openssl rand -hex 32`.
+2. Die Site neu deployen, damit Netlify die Function bereitstellt.
+3. Unter **Forms → Form notifications → Add notification → Outgoing webhook** die URL `https://<deine-domain>/.netlify/functions/discord-form?token=<dasselbe-token>` für das betreffende Formular eintragen.
+
+Das Token schützt den Endpunkt vor fremden Aufrufen. Nicht in den Quellcode oder öffentliche Logs übernehmen. Die Function kann nur eine IP anzeigen, wenn Netlify diese im Webhook-Payload als `ip`, `client_ip` oder `ip_address` sendet; sie liest bewusst keine IP aus frei manipulierbaren Anfrage-Headern. Formularinhalte und eine mitgesendete IP werden an Discord übertragen. Vor dem produktiven Einsatz muss die Datenschutzerklärung diese Verarbeitung und den Drittanbieter berücksichtigen.
+
 ## Blog Creator verwenden
 
 1. `/blog-creator/` öffnen und mit dem separat übermittelten Redaktionszugang anmelden. Es gibt keine öffentliche Registrierung.
@@ -65,7 +75,7 @@ Ein Push ins verbundene GitHub-Repository aktualisiert das statische Netlify-Fro
 - Abenteuer mit Maggie: zweites Buchprojekt mit dem bereitgestellten Cover. Es ist kein Veröffentlichungstermin und kein Verkauf angekündigt.
 - Das Kontaktformular bleibt deaktiviert; die E-Mail-Verknüpfung bleibt erreichbar.
 - Das Impressum bleibt auf Wunsch pausiert.
-- Die Datenschutzerklärung bleibt ein ausdrücklich gekennzeichneter **Entwurf** mit der E-Mail-Adresse. Die früher zurückgestellten vollständigen Betreiberangaben sind weiterhin offen. Die neuen Blog-, SQLite-, Hosting- und Sitzungsdaten sind beschrieben; die Vertragskette und tatsächlichen Hosting-/Sicherungsbedingungen müssen vor der endgültigen Fassung bestätigt werden.
+- Die Datenschutzerklärung bleibt ein ausdrücklich gekennzeichneter **Entwurf** mit der E-Mail-Adresse. Die früher zurückgestellten vollständigen Betreiberangaben sind weiterhin offen. Die neuen Blog-, SQLite-, Hosting- und Sitzungsdaten sind beschrieben; die Vertragskette und tatsächlichen Hosting-/Sicherungsbedingungen müssen vor der endgültigen Fassung bestätigt werden. Wenn Netlify-Formulare per Discord-Webhook weitergeleitet werden, müssen Formularinhalte, mögliche IP-Übermittlung und Discord zusätzlich transparent aufgeführt werden.
 - Es gibt keine eingebauten Analyse- oder Marketingdienste. Das optionale Hinweis-Cookie `lennox_privacy_notice` wird nur nach ausdrücklicher Auswahl für bis zu 180 Tage gesetzt. Das notwendige Login-Cookie wird separat erklärt und über Abmelden beendet.
 
 Der Blog beginnt ohne erfundene Beiträge. Die erste echte Veröffentlichung erfolgt durch die Redaktion. Eine Erreichbarkeitsprüfung oder ein erfolgreiches Deployment bestätigt keine rechtliche Vollständigkeit des Impressums oder Datenschutzentwurfs.
