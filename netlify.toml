@@ -36,6 +36,36 @@
     X-Robots-Tag = "noindex, nofollow"
 
 [[redirects]]
+  from = "/api/auth/discord/*"
+  to = "https://lennox-publishing-blog.ryanbrau2.workers.dev/api/auth/discord/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/admin/*"
+  to = "https://lennox-publishing-blog.ryanbrau2.workers.dev/api/admin/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/blog/*"
+  to = "https://lennox-publishing-blog.ryanbrau2.workers.dev/api/blog/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/blog"
+  to = "https://lennox-publishing-blog.ryanbrau2.workers.dev/blog"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/blog/*"
+  to = "https://lennox-publishing-blog.ryanbrau2.workers.dev/blog/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/api/*"
   to = "https://lennox-publishing-neugestaltung.cleanrowan2.chatgpt.site/api/:splat"
   status = 200

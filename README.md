@@ -9,12 +9,13 @@ Website mit zwei Buchprojekten und einem geschützten **Blog Creator**. Die öff
 - `frontend/`: direkt auf Netlify ausgelieferte HTML-, CSS-, JavaScript- und Bilddateien; enthält Startseite, Buchvorstellungen, Datenschutzentwurf, Cookie-Einstellungen und das Login/Dashboard unter `/blog-creator/`.
 - `server/blog-service.mjs`: authentifizierte Blog-API und serverseitig gerenderte öffentliche Blogseiten.
 - `db/schema.ts`, `drizzle/`: SQLite-Schema und erzeugte, versionierte Migrationen.
-- `worker/index.ts`, `vite.config.ts`: Backend auf der bestehenden Sites-Veröffentlichung mit Cloudflare Workers und D1.
-- `netlify.toml`: Netlify veröffentlicht ausschließlich `frontend/`. `/api/*`, `/blog` und `/blog/*` werden über einen Same-Origin-Proxy an das Backend weitergeleitet.
+- `worker/index.ts`, `vite.config.ts`: Blog-Backend auf Cloudflare Workers mit D1.
+- `netlify.toml`: Netlify veröffentlicht ausschließlich `frontend/`. Blog-Anmeldung, Blog-API und Blogseiten werden an Cloudflare weitergeleitet; andere `/api/*`-Routen bleiben beim bisherigen Backend.
 
 **D1 ist die dauerhaft gespeicherte SQLite-Datenbank.** Konten, gesalzene Passwort-Hashes, gehashte Sitzungskennungen, Login-Zähler, Beiträge, Entwürfe und hochgeladene Blogbilder (BLOBs) werden dort gespeichert. Es gibt keine flüchtige SQLite-Datei in einer Netlify Function und keine Speicherung der Beiträge im Browser. Die festen Buchcover bleiben Website-Assets.
 
-Backend: https://lennox-publishing-neugestaltung.cleanrowan2.chatgpt.site
+Blog-Backend: https://lennox-publishing-blog.ryanbrau2.workers.dev<br>
+Legacy-Backend für die getrennte Websiteverwaltung und Buch-APIs: https://lennox-publishing-neugestaltung.cleanrowan2.chatgpt.site
 
 ## Netlify-Forms an Discord senden
 
@@ -39,7 +40,7 @@ Es wird erst nach einem Klick auf einen Speicherbutton gespeichert. Bei ungespei
 
 Produktive Zugangsdaten gehören **nicht** ins öffentliche Repository. Die Blog-Creator-Anmeldung verwendet Discord OAuth2 mit den Scopes `identify` und `guilds.members.read`; Discord-Passwörter werden der Website nicht übermittelt. Discord prüft Servermitgliedschaft und die festgelegte Rolle bei jeder Anmeldung. Nutzer mit dieser Rolle bearbeiten gemeinsam dasselbe Redaktionskonto. Die Sitzung läuft nach acht Stunden ab; eine Rollenänderung beendet bereits laufende Sitzungen nicht sofort.
 
-Für Discord im Sites-Backend ein OAuth2-Application-Setup anlegen und als Runtime-Werte setzen:
+Für Discord im Cloudflare Worker eine OAuth2-Application anlegen und als Worker Secrets setzen:
 
 - `DISCORD_CLIENT_ID`
 - `DISCORD_CLIENT_SECRET` (geheim; niemals ins Repository)
@@ -54,13 +55,13 @@ Anmeldeversuche werden über gehashte Benutzer- und Netzwerkkennungen in SQLite 
 
 ## Cloudflare-Backend einrichten
 
-Die Cloudflare-Datenbank startet absichtlich leer. Alte Blogbeiträge, Entwürfe und Bilder werden nicht übertragen. Das bestehende Backend und die Websiteverwaltung bleiben aktiv, bis der neue Worker getestet und der Netlify-Proxy gezielt umgestellt wurde.
+Die Cloudflare-Datenbank startet absichtlich leer. Alte Blogbeiträge, Entwürfe und Bilder werden nicht übertragen. Die Websiteverwaltung und Buch-APIs bleiben beim bisherigen Backend.
 
 1. In Cloudflare unter **Workers & Pages → D1 SQL database** eine Datenbank mit dem Namen `lennox-publishing` erstellen und ihre Datenbank-ID kopieren.
 2. Im GitHub-Repository unter **Settings → Secrets and variables → Actions** diese Repository-Variablen anlegen: `CLOUDFLARE_ACCOUNT_ID` und `CLOUDFLARE_D1_DATABASE_ID`. Als Repository Secrets anlegen: `CLOUDFLARE_API_TOKEN`, `DISCORD_CLIENT_ID` und `DISCORD_CLIENT_SECRET`. Der Cloudflare API-Token muss Workers bearbeiten und D1-Migrationen ausführen dürfen. Secrets niemals in Issues, Chats oder den Quellcode kopieren.
 3. Im Discord Developer Portal als OAuth2 Redirect URI `https://lennox-publishing.netlify.app/api/auth/discord/callback` eintragen. Server- und Rollen-ID sind bereits im Code festgelegt.
 4. In GitHub **Actions → Deploy blog backend to Cloudflare → Run workflow** auswählen. Der Ablauf baut den Worker, spielt die SQL-Migrationen in die neue D1 ein, veröffentlicht den Worker und setzt Discord als Worker Secrets.
-5. Erst nach erfolgreichem Test die Worker-URL aus Cloudflare verwenden, um in `netlify.toml` nur `/api/auth/discord/*`, `/api/admin/*`, `/api/blog/*`, `/blog` und `/blog/*` zum Worker umzuleiten. Die übrigen `/api/*`-Routen bleiben beim bisherigen Backend. Dadurch bleibt die getrennte Websiteverwaltung dort verfügbar.
+5. Die Blog-Routen `/api/auth/discord/*`, `/api/admin/*`, `/api/blog/*`, `/blog` und `/blog/*` werden über Netlify an den Worker umgeleitet. Die übrigen `/api/*`-Routen bleiben beim bisherigen Backend, damit die getrennte Websiteverwaltung dort verfügbar bleibt.
 
 Die GitHub-Action veröffentlicht nicht automatisch den Netlify-Proxy. Bis Schritt 5 bleibt der bisherige Blog-Backend-Endpunkt aktiv. Der neue Worker heißt `lennox-publishing-blog`.
 
