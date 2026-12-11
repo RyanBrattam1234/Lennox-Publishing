@@ -73,7 +73,7 @@ Ein Push ins verbundene GitHub-Repository aktualisiert das statische Netlify-Fro
 
 - Das Licht von Bethlehem: bestehendes Buchprojekt mit Cover, Beschreibung und Entwicklungsstand.
 - Abenteuer mit Maggie: zweites Buchprojekt mit dem bereitgestellten Cover. Es ist kein Veröffentlichungstermin und kein Verkauf angekündigt.
-- Das Kontaktformular bleibt deaktiviert; die E-Mail-Verknüpfung bleibt erreichbar.
+- Das Kontaktformular ist als Netlify Form `kontakt` mit Honeypot eingerichtet; nach dem Website-Deploy sollte es im Netlify-Formularbereich erscheinen.
 - Das Impressum bleibt auf Wunsch pausiert.
 - Die Datenschutzerklärung bleibt ein ausdrücklich gekennzeichneter **Entwurf** mit der E-Mail-Adresse. Die früher zurückgestellten vollständigen Betreiberangaben sind weiterhin offen. Die neuen Blog-, SQLite-, Hosting- und Sitzungsdaten sind beschrieben; die Vertragskette und tatsächlichen Hosting-/Sicherungsbedingungen müssen vor der endgültigen Fassung bestätigt werden. Wenn Netlify-Formulare per Discord-Webhook weitergeleitet werden, müssen Formularinhalte, mögliche IP-Übermittlung und Discord zusätzlich transparent aufgeführt werden.
 - Es gibt keine eingebauten Analyse- oder Marketingdienste. Das optionale Hinweis-Cookie `lennox_privacy_notice` wird nur nach ausdrücklicher Auswahl für bis zu 180 Tage gesetzt. Das notwendige Login-Cookie wird separat erklärt und über Abmelden beendet.

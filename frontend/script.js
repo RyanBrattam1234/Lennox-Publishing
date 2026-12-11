@@ -72,8 +72,6 @@
     document.querySelectorAll('main section[id]').forEach(section => observer.observe(section));
   }
   document.querySelectorAll('[data-year]').forEach(element => { element.textContent = String(new Date().getFullYear()); });
-  // Contact submission is intentionally disabled. No form, submission
-  // endpoint, request handler or third-party form script is included.
 })();
 
 async function loadBookDetails() {

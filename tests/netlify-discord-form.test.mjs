@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { buildDiscordPayload, handler } from '../frontend/netlify/functions/discord-form.mjs';
+
+test('exposes the contact form in a shape Netlify Forms can detect', async () => {
+  const html = await readFile(new URL('../frontend/index.html', import.meta.url), 'utf8');
+  assert.match(html, /<form[^>]+name="kontakt"[^>]+method="POST"[^>]+data-netlify="true"/);
+  assert.match(html, /name="form-name" value="kontakt"/);
+  assert.match(html, /netlify-honeypot="bot-field"/);
+  assert.match(html, /action="\/kontakt-danke\.html"/);
+});
 
 test('formats a Netlify submission as a clean embed and suppresses mentions', () => {
   const payload = buildDiscordPayload({
