@@ -1,0 +1,46 @@
+name: Deploy blog backend to Cloudflare
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_D1_DATABASE_ID: ${{ vars.CLOUDFLARE_D1_DATABASE_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Check deployment settings
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          DISCORD_CLIENT_ID: ${{ secrets.DISCORD_CLIENT_ID }}
+          DISCORD_CLIENT_SECRET: ${{ secrets.DISCORD_CLIENT_SECRET }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || [ -z "$CLOUDFLARE_D1_DATABASE_ID" ]; then
+            echo "Set CLOUDFLARE_API_TOKEN and the Cloudflare account/database ID variables first." >&2
+            exit 1
+          fi
+          if [ -z "$DISCORD_CLIENT_ID" ] || [ -z "$DISCORD_CLIENT_SECRET" ]; then
+            echo "Set the DISCORD_CLIENT_ID and DISCORD_CLIENT_SECRET repository secrets first." >&2
+            exit 1
+          fi
+      - name: Install dependencies
+        run: npm run install:ci
+      - name: Build, apply D1 migrations, and deploy
+        run: npm run deploy:cloudflare
+      - name: Configure Discord OAuth secrets
+        env:
+          DISCORD_CLIENT_ID: ${{ secrets.DISCORD_CLIENT_ID }}
+          DISCORD_CLIENT_SECRET: ${{ secrets.DISCORD_CLIENT_SECRET }}
+        run: |
+          printf '%s' "$DISCORD_CLIENT_ID" | node node_modules/wrangler/bin/wrangler.js secret put DISCORD_CLIENT_ID --config dist/server/wrangler.json
+          printf '%s' "$DISCORD_CLIENT_SECRET" | node node_modules/wrangler/bin/wrangler.js secret put DISCORD_CLIENT_SECRET --config dist/server/wrangler.json

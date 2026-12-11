@@ -28,31 +28,41 @@ Das Token schützt den Endpunkt vor fremden Aufrufen. Nicht in den Quellcode ode
 
 ## Blog Creator verwenden
 
-1. `/blog-creator/` öffnen und mit dem separat übermittelten Redaktionszugang anmelden. Es gibt keine öffentliche Registrierung.
+1. `/blog-creator/` öffnen und **Mit Discord fortfahren** wählen. Nur Mitglieder des eingerichteten Discord-Servers mit der festgelegten Rolle erhalten eine Sitzung.
 2. „Neuer Beitrag“ wählen, Titel und Text schreiben; Kurzbeschreibung und Titelbild sind optional.
 3. Über die Textleiste Überschriften, fettgedruckte Texte, Listen und Links einfügen. „Vorschau“ öffnet eine unveröffentlichte Ansicht.
 4. „Entwurf speichern“ hält den Beitrag privat. „Veröffentlichen“ stellt ihn direkt auf der Website und im Blog bereit, ohne erneutes Website-Deployment.
 5. Bestehende Beiträge lassen sich ändern, wieder offline nehmen oder nach einer Bestätigung endgültig löschen.
-6. Über „Passwort ändern“ lässt sich das Zugangspasswort ersetzen; danach ist eine neue Anmeldung nötig.
-
 Es wird erst nach einem Klick auf einen Speicherbutton gespeichert. Bei ungespeicherten Änderungen erscheint beim Wechseln/Verlassen ein Hinweis. Blogbilder werden im Browser auf maximal 1.600 Pixel Kantenlänge verkleinert; der Server akzeptiert JPG/PNG/WebP bis 900 KB. Das Projekt begrenzt den Bildspeicher auf 200 MB. Der Editor listet die letzten 500 Beiträge; der öffentliche Blog ist mit 12 Beiträgen je Seite paginiert.
 
 ## Zugang und Sicherheit
 
-Produktive Zugangsdaten gehören **nicht** ins öffentliche Repository. Das initiale Redaktionskonto wird beim ersten erfolgreichen Login aus geschützten Laufzeitwerten angelegt. Danach gelten die Kontodaten in SQLite; ein geändertes Passwort wird nicht durch die Bootstrap-Werte überschrieben.
+Produktive Zugangsdaten gehören **nicht** ins öffentliche Repository. Die Blog-Creator-Anmeldung verwendet Discord OAuth2 mit den Scopes `identify` und `guilds.members.read`; Discord-Passwörter werden der Website nicht übermittelt. Discord prüft Servermitgliedschaft und die festgelegte Rolle bei jeder Anmeldung. Nutzer mit dieser Rolle bearbeiten gemeinsam dasselbe Redaktionskonto. Die Sitzung läuft nach acht Stunden ab; eine Rollenänderung beendet bereits laufende Sitzungen nicht sofort.
 
-Erforderliche geheime Runtime-Werte im Sites-Backend:
+Für Discord im Sites-Backend ein OAuth2-Application-Setup anlegen und als Runtime-Werte setzen:
 
-- `BLOG_BOOTSTRAP_USERNAME`
-- `BLOG_BOOTSTRAP_SALT` (Hex)
-- `BLOG_BOOTSTRAP_HASH` (PBKDF2-SHA-256, 100.000 Iterationen, 32 Bytes)
-- `BLOG_AUTH_SECRET`
+- `DISCORD_CLIENT_ID`
+- `DISCORD_CLIENT_SECRET` (geheim; niemals ins Repository)
 
-Die produktiven Werte wurden außerhalb des Quellcodes eingerichtet. Ein anderes Backend braucht eine eigene sichere Einrichtung dieser Werte und die D1-Bindung `DB`. `.openai/hosting.json` enthält nur Site-Identität und logische Bindungen.
+Im Discord Developer Portal als OAuth2 Redirect URI exakt `https://lennox-publishing.netlify.app/api/auth/discord/callback` eintragen. Die Guild- und Rollen-IDs stehen in `server/blog-service.mjs`. Das Redaktionskonto wird beim ersten erfolgreichen Rollen-Login automatisch angelegt; dafür sind keine Passwort-Bootstrap-Werte erforderlich. `BLOG_AUTH_SECRET` und die Owner-Bootstrap-Werte werden weiterhin nur vom getrennten bisherigen Backend für Websiteverwaltung und Passkey-Anmeldung verwendet.
 
-Das Redaktionskonto nutzt ein starkes, zufällig erzeugtes Passwort. Sitzungen sind auf 8 Stunden beschränkt. Das Cookie `__Host-lennox_blog_session` ist HttpOnly, Secure, SameSite=Lax und hostgebunden; in SQLite liegt nur sein Hash. Abmelden und Passwortänderungen widerrufen die betreffenden Sitzungen. Die API prüft Authentifizierung bei jedem geschützten Aufruf und erlaubt schreibende Browser-Anfragen nur von den beiden eingerichteten Website-Ursprüngen. Bei einer eigenen Domain muss die Origin-Liste in `server/blog-service.mjs` ergänzt und neu veröffentlicht werden.
+Die produktiven OAuth-Werte werden als GitHub Actions Secrets hinterlegt und beim manuellen Deployment als Cloudflare Worker Secrets gesetzt. Für die getrennte Websiteverwaltung bleiben die vorhandenen Werte im bisherigen Sites-Backend. `.openai/hosting.json` enthält nur Site-Identität und logische Bindungen.
+
+Blog-Creator-Sitzungen verwenden das Cookie `__Host-lennox_blog_oauth_session` (HttpOnly, Secure, SameSite=Lax); in SQLite liegt nur dessen Hash. Die Websiteverwaltung unter `/verwaltung/` behält ihren getrennten bisherigen Zugang. Die API prüft die passende Sitzung bei jedem geschützten Aufruf und erlaubt schreibende Browser-Anfragen nur von den beiden eingerichteten Website-Ursprüngen. Bei einer eigenen Domain muss die Origin-Liste und die Discord Redirect URI angepasst werden.
 
 Anmeldeversuche werden über gehashte Benutzer- und Netzwerkkennungen in SQLite begrenzt. Öffentliche Endpunkte liefern ausschließlich veröffentlichte Beiträge und deren Titelbilder. Rohes HTML wird als Text dargestellt; Links erlauben nur HTTP, HTTPS und mailto. Der Editor meldet parallele Änderungen, statt diese still zu überschreiben. Antworten des Blogdienstes werden nicht zwischengespeichert.
+
+## Cloudflare-Backend einrichten
+
+Die Cloudflare-Datenbank startet absichtlich leer. Alte Blogbeiträge, Entwürfe und Bilder werden nicht übertragen. Das bestehende Backend und die Websiteverwaltung bleiben aktiv, bis der neue Worker getestet und der Netlify-Proxy gezielt umgestellt wurde.
+
+1. In Cloudflare unter **Workers & Pages → D1 SQL database** eine Datenbank mit dem Namen `lennox-publishing` erstellen und ihre Datenbank-ID kopieren.
+2. Im GitHub-Repository unter **Settings → Secrets and variables → Actions** diese Repository-Variablen anlegen: `CLOUDFLARE_ACCOUNT_ID` und `CLOUDFLARE_D1_DATABASE_ID`. Als Repository Secrets anlegen: `CLOUDFLARE_API_TOKEN`, `DISCORD_CLIENT_ID` und `DISCORD_CLIENT_SECRET`. Der Cloudflare API-Token muss Workers bearbeiten und D1-Migrationen ausführen dürfen. Secrets niemals in Issues, Chats oder den Quellcode kopieren.
+3. Im Discord Developer Portal als OAuth2 Redirect URI `https://lennox-publishing.netlify.app/api/auth/discord/callback` eintragen. Server- und Rollen-ID sind bereits im Code festgelegt.
+4. In GitHub **Actions → Deploy blog backend to Cloudflare → Run workflow** auswählen. Der Ablauf baut den Worker, spielt die SQL-Migrationen in die neue D1 ein, veröffentlicht den Worker und setzt Discord als Worker Secrets.
+5. Erst nach erfolgreichem Test die Worker-URL aus Cloudflare verwenden, um in `netlify.toml` nur `/api/auth/discord/*`, `/api/admin/*`, `/api/blog/*`, `/blog` und `/blog/*` zum Worker umzuleiten. Die übrigen `/api/*`-Routen bleiben beim bisherigen Backend. Dadurch bleibt die getrennte Websiteverwaltung dort verfügbar.
+
+Die GitHub-Action veröffentlicht nicht automatisch den Netlify-Proxy. Bis Schritt 5 bleibt der bisherige Blog-Backend-Endpunkt aktiv. Der neue Worker heißt `lennox-publishing-blog`.
 
 ## Entwicklung und Veröffentlichung
 
@@ -67,7 +77,7 @@ npm run build
 
 Migrationen enthalten ausschließlich Schemaänderungen. Bereits veröffentlichte SQL-Dateien und Drizzle-Metadaten unverändert lassen; weitere Migrationen anhängen. Die Sites-Veröffentlichung spielt neue Migrationen vor dem Backend-Upload ein. Die lokalen Daten unter `.wrangler/` sind von der produktiven Datenbank getrennt und werden nicht eingecheckt.
 
-Ein Push ins verbundene GitHub-Repository aktualisiert das statische Netlify-Frontend. Backendänderungen müssen zusätzlich über die bestehende Sites-Veröffentlichung gebaut und veröffentlicht werden. Eine reine Netlify-Veröffentlichung provisioniert die SQLite-Datenbank nicht. Die beiden Veröffentlichungen müssen verfügbar bleiben, damit Blog und Anmeldung funktionieren.
+Ein Push ins verbundene GitHub-Repository aktualisiert das statische Netlify-Frontend. Die Cloudflare-Backend-Veröffentlichung wird nach dem Einrichten der Repository-Variablen und Secrets manuell über GitHub Actions gestartet. `npm run deploy:cloudflare` baut den Worker, wendet D1-Migrationen remote an und veröffentlicht ihn. Die Datenbank-ID wird über `CLOUDFLARE_D1_DATABASE_ID` übergeben; ein Platzhalter kann nicht produktiv deployed werden.
 
 ## Buchprojekte und Datenschutz
 

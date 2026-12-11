@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,readdirSync} from 'node:fs';
-import {handleBlogRequest,passwordHash,SESSION_COOKIE} from '../server/blog-service.mjs';
+import {handleBlogRequest,passwordHash,SESSION_COOKIE,BLOG_SESSION_COOKIE} from '../server/blog-service.mjs';
 import {renderMarkdown} from '../frontend/blog-format.mjs';
 
 function sqliteBinding(){
@@ -13,23 +13,38 @@ function sqliteBinding(){
 }
 async function setup(){
   const DB=sqliteBinding(),salt='0123456789abcdef0123456789abcdef';
-  const env={DB,BLOG_AUTH_SECRET:'test-secret-only-not-a-production-key',BLOG_BOOTSTRAP_USERNAME:'editor',BLOG_BOOTSTRAP_SALT:salt,BLOG_BOOTSTRAP_HASH:await passwordHash('Test-only-password-12345',salt)};
+  const env={DB,BLOG_AUTH_SECRET:'test-secret-only-not-a-production-key',BLOG_BOOTSTRAP_USERNAME:'editor',BLOG_BOOTSTRAP_SALT:salt,BLOG_BOOTSTRAP_HASH:await passwordHash('Test-only-password-12345',salt),DISCORD_CLIENT_ID:'test-client-id',DISCORD_CLIENT_SECRET:'test-client-secret'};
   let cookie='';
   const request=async(path,method='GET',body,opts={})=>{
     const headers={cookie,...(method!=='GET'?{origin:'https://lennox-publishing.netlify.app'}:{}),...opts.headers};
     let payload=body;if(body!==undefined&&!(body instanceof Uint8Array)){headers['Content-Type']='application/json';payload=JSON.stringify(body);}
     const response=await handleBlogRequest(new Request('https://lennox-publishing.netlify.app'+path,{method,headers,body:payload}),env);
-    if(opts.rememberCookie&&response.headers.get('set-cookie'))cookie=response.headers.get('set-cookie').split(';')[0];
+    if(opts.rememberCookie){const setCookies=response.headers.getSetCookie?.()||[response.headers.get('set-cookie')||''];const sessionCookie=setCookies.find(value=>value.startsWith(SESSION_COOKIE+'=')||value.startsWith(BLOG_SESSION_COOKIE+'='));if(sessionCookie)cookie=sessionCookie.split(';')[0];}
     return response;
   };
-  const login=()=>request('/api/auth/login','POST',{username:'editor',password:'Test-only-password-12345'},{rememberCookie:true});
-  return{DB,env,request,login,get cookie(){return cookie;}};
+  const loginWithRoles=async roles=>{
+    const start=await request('/api/auth/discord/start');
+    const stateCookie=start.headers.get('set-cookie').split(';')[0];
+    const state=new URL(start.headers.get('location')).searchParams.get('state');
+    const originalFetch=globalThis.fetch;
+    globalThis.fetch=async input=>{
+      const url=String(input);
+      if(url.endsWith('/oauth2/token'))return Response.json({access_token:'test-access-token'});
+      if(url.endsWith('/users/@me'))return Response.json({id:'123456789012345678',username:'test-editor',global_name:'Test Editor'});
+      if(url.includes('/users/@me/guilds/'))return Response.json({roles});
+      throw new Error('Unexpected mocked Discord URL');
+    };
+    try{return await request('/api/auth/discord/callback?state='+state+'&code=test-code','GET',undefined,{headers:{cookie:stateCookie},rememberCookie:true});}
+    finally{globalThis.fetch=originalFetch;}
+  };
+  const login=()=>loginWithRoles(['1581006470890389594']);
+  return{DB,env,request,login,loginWithRoles,get cookie(){return cookie;}};
 }
 test('Authentication, real SQLite persistence, drafts, publication, images and revocation',async t=>{
   const c=await setup();t.after(()=>c.DB.sqlite.close());
   assert.equal((await c.request('/api/admin/posts')).status,401);
   assert.equal((await c.request('/api/admin/posts','POST',{}, {headers:{origin:'https://attacker.example'}})).status,403);
-  const signedIn=await c.login();assert.equal(signedIn.status,200);assert.match(signedIn.headers.get('set-cookie'),/HttpOnly; Secure; SameSite=Lax/);assert.match(c.cookie,new RegExp('^'+SESSION_COOKIE+'='));
+  const signedIn=await c.login();assert.equal(signedIn.status,303);assert.match(signedIn.headers.get('set-cookie'),/HttpOnly; Secure; SameSite=Lax/);assert.match(c.cookie,new RegExp('^'+BLOG_SESSION_COOKIE+'='));
   assert.equal(c.DB.sqlite.prepare('SELECT COUNT(*) AS n FROM blog_users').get().n,1);
   assert.notEqual(c.DB.sqlite.prepare('SELECT token_hash FROM blog_sessions').get().token_hash,c.cookie.split('=')[1]);
   const image=Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1eEAAAAASUVORK5CYII=','base64'));
@@ -50,18 +65,39 @@ test('Authentication, real SQLite persistence, drafts, publication, images and r
   assert.equal((await c.request('/api/admin/posts/'+post.id,'DELETE',{})).status,200);
   assert.equal(c.DB.sqlite.prepare('SELECT COUNT(*) AS n FROM blog_images').get().n,0);
   assert.equal((await c.request('/api/admin/posts')).status,200);
-  assert.equal((await c.request('/api/auth/logout','POST',{})).status,200);assert.equal((await c.request('/api/admin/posts')).status,401);
+  assert.equal((await c.request('/api/auth/discord/logout','POST',{})).status,200);assert.equal((await c.request('/api/admin/posts')).status,401);
 });
-test('Rate limits, changed password, expired sessions and no registration',async t=>{
+test('Discord role is required for Blog Creator sessions; legacy credentials cannot bypass it',async t=>{
   const c=await setup();t.after(()=>c.DB.sqlite.close());
-  for(let i=0;i<5;i++)assert.equal((await c.request('/api/auth/login','POST',{username:'editor',password:'wrong'})).status,401);
-  assert.equal((await c.login()).status,429);c.DB.sqlite.exec('DELETE FROM blog_login_attempts');assert.equal((await c.login()).status,200);
-  assert.equal((await c.request('/api/admin/password','PUT',{currentPassword:'wrong',password:'A-new-test-password-12345'})).status,400);
-  assert.equal((await c.request('/api/admin/password','PUT',{currentPassword:'Test-only-password-12345',password:'A-new-test-password-12345'})).status,200);
-  assert.equal((await c.request('/api/admin/posts')).status,401);assert.equal((await c.login()).status,401);
-  assert.equal((await c.request('/api/auth/login','POST',{username:'editor',password:'A-new-test-password-12345'},{rememberCookie:true})).status,200);
+  const denied=await c.loginWithRoles([]);
+  assert.equal(denied.status,303);
+  assert.match(denied.headers.get('location'),/error=role-required/);
+  const deniedSession=await(await c.request('/api/auth/discord/session')).json();
+  assert.equal(deniedSession.user,null);
+  assert.equal((await c.request('/api/admin/posts')).status,401);
+  assert.equal((await c.request('/api/passkeys/login/options','POST',{area:'blog'},{headers:{origin:'https://lennox-publishing-neugestaltung.cleanrowan2.chatgpt.site'}})).status,403);
+  assert.equal((await c.login()).status,303);
+  assert.equal((await c.request('/api/auth/discord/session')).status,200);
+  assert.equal((await c.request('/api/admin/posts')).status,200);
+  await c.request('/api/auth/discord/logout','POST',{}, {rememberCookie:true});
+  const legacyLogin=await c.request('/api/auth/login','POST',{username:'editor',password:'Test-only-password-12345'},{rememberCookie:true});
+  assert.equal(legacyLogin.status,401);
+  assert.equal((await c.request('/api/admin/posts')).status,401);
+  const expired=await c.login();
+  assert.equal(expired.status,303);
   c.DB.sqlite.exec('UPDATE blog_sessions SET expires_at=0');assert.equal((await c.request('/api/admin/posts')).status,401);
   assert.equal((await c.request('/api/auth/register','POST',{})).status,404);
+});
+test('Discord role login creates its editor account without legacy bootstrap credentials',async t=>{
+  const c=await setup();t.after(()=>c.DB.sqlite.close());
+  delete c.env.BLOG_BOOTSTRAP_USERNAME;
+  delete c.env.BLOG_BOOTSTRAP_SALT;
+  delete c.env.BLOG_BOOTSTRAP_HASH;
+  assert.equal((await c.login()).status,303);
+  const editor=c.DB.sqlite.prepare('SELECT id,username FROM blog_users').get();
+  assert.equal(editor.id,'discord-editor');
+  assert.equal(editor.username,'discord-editor');
+  assert.equal((await c.request('/api/admin/posts')).status,200);
 });
 test('Formatting never accepts executable HTML or unsafe links',()=>{
   const html=renderMarkdown('# <img src=x onerror=alert(1)>\n\n[Bad](javascript:evil) [Good](https://example.com/?x=1&y=2)\n\n- **Fett**\n- `Code`');
@@ -73,7 +109,7 @@ test('Owner can change books and revoke editor sessions, editor cannot administe
   assert.equal((await c.request('/api/owner/account')).status,401);
   await c.login();
   const editorCookie=c.cookie;
-  assert.equal((await c.request('/api/owner/editor-password','PUT',{password:'new-editor-password'})).status,403);
+  assert.equal((await c.request('/api/owner/editor-password','PUT',{password:'new-editor-password'})).status,401);
   c.env.OWNER_BOOTSTRAP_SALT=c.env.BLOG_BOOTSTRAP_SALT;
   c.env.OWNER_BOOTSTRAP_HASH=await passwordHash('owner-test-password',c.env.OWNER_BOOTSTRAP_SALT);
   await c.request('/api/auth/login','POST',{username:'ryan',password:'owner-test-password'},{rememberCookie:true});
@@ -87,7 +123,7 @@ test('Owner can change books and revoke editor sessions, editor cannot administe
   assert.equal((await c.request(path+'/cover','DELETE')).status,200);
   assert.equal((await c.request('/api/owner/editor-password','PUT',{password:'new-editor-password'})).status,200);
   assert.equal((await c.request('/api/admin/posts','GET',undefined,{headers:{cookie:editorCookie}})).status,401);
-  assert.equal((await c.login()).status,401);
+  assert.equal((await c.login()).status,303);
 });
 
 test('Only owner publishes additions, repeated submit is safe and legacy catalog stays intact',async t=>{
@@ -95,7 +131,7 @@ test('Only owner publishes additions, repeated submit is safe and legacy catalog
   const id=crypto.randomUUID(),payload={id,title:'Ein neues Buch',status:'Vorschau',description:'Beschreibung',subtitle:''};
   assert.equal((await c.request('/api/owner/books','POST',payload)).status,401);
   await c.login();
-  assert.equal((await c.request('/api/owner/books','POST',payload)).status,403);
+  assert.equal((await c.request('/api/owner/books','POST',payload)).status,401);
   c.env.OWNER_BOOTSTRAP_SALT=c.env.BLOG_BOOTSTRAP_SALT;
   c.env.OWNER_BOOTSTRAP_HASH=await passwordHash('test-owner-password',c.env.OWNER_BOOTSTRAP_SALT);
   await c.request('/api/auth/login','POST',{username:'ryan',password:'test-owner-password'},{rememberCookie:true});
@@ -111,19 +147,19 @@ test('Only owner publishes additions, repeated submit is safe and legacy catalog
   assert.equal((await catalog())[2].title,'Neuer Titel');
 });
 
-test('Passkey registration and signed login for both accounts',async t=>{
+test('Passkey registration and signed login for the owner dashboard',async t=>{
   const {generateKeyPairSync,randomBytes,createHash,sign}=await import('node:crypto');
   const {isoCBOR}=await import('@simplewebauthn/server/helpers');
   const host='lennox-publishing-neugestaltung.cleanrowan2.chatgpt.site',origin='https://'+host;
   const b64=data=>Buffer.from(data).toString('base64url');
   const digest=data=>createHash('sha256').update(data).digest();
-  for(const area of ['admin','blog']){
+  for(const area of ['admin']){
     const c=await setup();t.after(()=>c.DB.sqlite.close());
     if(area==='admin'){
       c.env.OWNER_BOOTSTRAP_SALT=c.env.BLOG_BOOTSTRAP_SALT;
       c.env.OWNER_BOOTSTRAP_HASH=await passwordHash('owner-passkey-test',c.env.OWNER_BOOTSTRAP_SALT);
       await c.request('/api/auth/login','POST',{username:'ryan',password:'owner-passkey-test'},{rememberCookie:true});
-    }else await c.login();
+    }
     let session=c.cookie, challengeCookie='';
     const post=(action,extra={})=>c.request('/api/passkeys/'+action,'POST',{area,...extra},{headers:{origin,cookie:[session,challengeCookie].filter(Boolean).join('; ')}});
     async function options(flow){
