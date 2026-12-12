@@ -4,13 +4,17 @@ import { escapeHtml as esc, renderMarkdown, formatDate } from '../frontend/blog-
 
 export const SESSION_COOKIE = '__Host-lennox_blog_session';
 export const BLOG_SESSION_COOKIE = '__Host-lennox_blog_oauth_session';
+export const OWNER_SESSION_COOKIE = '__Host-lennox_owner_session';
 export const PASSWORD_ITERATIONS = 100000;
 const SESSION_SECONDS = 8 * 60 * 60, MAX_IMAGE = 900 * 1024;
 const ORIGINS = new Set(['https://lennox-publishing.netlify.app', 'https://lennox-publishing-neugestaltung.cleanrowan2.chatgpt.site']);
 const DISCORD_GUILD_ID = '1581006180967251990';
 const DISCORD_REQUIRED_ROLE_ID = '1581006470890389594';
 const DISCORD_REDIRECT_URI = 'https://lennox-publishing.netlify.app/api/auth/discord/callback';
+const DISCORD_OWNER_REDIRECT_URI = 'https://lennox-publishing.netlify.app/api/auth/discord/owner-callback';
+const DISCORD_OWNER_ID = '1136331830421897326';
 const DISCORD_STATE_COOKIE = '__Host-lennox_discord_oauth_state';
+const DISCORD_OWNER_STATE_COOKIE = '__Host-lennox_discord_owner_state';
 const encoder = new TextEncoder();
 const security = {'X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin-when-cross-origin','X-Frame-Options':'SAMEORIGIN','Cache-Control':'no-store','Netlify-CDN-Cache-Control':'no-store'};
 class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
@@ -54,7 +58,17 @@ async function sessionUser(request,db) {
   if(!token||!/^[a-f0-9]{64}$/.test(token))return null;
   return first(db,'SELECT u.id,u.username,u.display_name,s.created_at AS session_start,s.token_hash AS session_hash FROM blog_sessions s JOIN blog_users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?',await sha256(token),Date.now());
 }
+async function ownerSessionUser(request,db) {
+  const token=requestCookie(request,OWNER_SESSION_COOKIE);
+  if(!token||!/^[a-f0-9]{64}$/.test(token))return null;
+  return first(db,'SELECT u.id,u.username,u.display_name,s.created_at AS session_start,s.token_hash AS session_hash FROM blog_sessions s JOIN blog_users u ON u.id=s.user_id WHERE s.token_hash=? AND s.user_id=? AND s.expires_at>?',await sha256(token),'site-owner',Date.now());
+}
 async function requireUser(request,db){const user=await sessionUser(request,db);if(!user)fail(401,'Bitte melde dich im Blog Creator an.');return user;}
+async function requireOwnerUser(request,db){
+  const user=await ownerSessionUser(request,db)||await sessionUser(request,db);
+  if(!user)fail(401,'Bitte melde dich mit deinem Discord-Konto an.');
+  return user;
+}
 async function discordSessionUser(request,db) {
   const token=requestCookie(request,BLOG_SESSION_COOKIE);
   if(!token||!/^[a-f0-9]{64}$/.test(token))return null;
@@ -91,9 +105,15 @@ async function login(request,env) {
   ]);
   return json({user:{username:user.username,displayName:user.display_name}},200,{'Set-Cookie':cookie(token)});
 }
-const clearDiscordStateCookie=`${DISCORD_STATE_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
 function discordLoginRedirect(error,cookies=[]) {
   const destination=new URL('/blog-creator/',DISCORD_REDIRECT_URI);
+  if(error)destination.searchParams.set('error',error);
+  const headers=new Headers({...security,'Location':destination.toString()});
+  for(const value of cookies)headers.append('Set-Cookie',value);
+  return new Response(null,{status:303,headers});
+}
+function discordOwnerLoginRedirect(error,cookies=[]) {
+  const destination=new URL('/verwaltung/',DISCORD_OWNER_REDIRECT_URI);
   if(error)destination.searchParams.set('error',error);
   const headers=new Headers({...security,'Location':destination.toString()});
   for(const value of cookies)headers.append('Set-Cookie',value);
@@ -102,7 +122,7 @@ function discordLoginRedirect(error,cookies=[]) {
 function base64url(bytes) {
   return btoa(String.fromCharCode(...new Uint8Array(bytes))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
 }
-async function startDiscordLogin(env) {
+async function startDiscordLogin(env,owner=false) {
   if(!env.DISCORD_CLIENT_ID||!env.DISCORD_CLIENT_SECRET)fail(503,'Die Discord-Anmeldung ist noch nicht eingerichtet.');
   const state=randomHex(32),verifier=randomHex(32);
   const challenge=base64url(await crypto.subtle.digest('SHA-256',encoder.encode(verifier)));
@@ -110,23 +130,28 @@ async function startDiscordLogin(env) {
   url.search=new URLSearchParams({
     client_id:env.DISCORD_CLIENT_ID,
     response_type:'code',
-    redirect_uri:DISCORD_REDIRECT_URI,
+    redirect_uri:owner?DISCORD_OWNER_REDIRECT_URI:DISCORD_REDIRECT_URI,
     scope:'identify guilds.members.read',
     state,
     code_challenge:challenge,
     code_challenge_method:'S256',
   }).toString();
-  return new Response(null,{status:302,headers:{...security,'Location':url.toString(),'Set-Cookie':`${DISCORD_STATE_COOKIE}=${state}.${verifier}; Path=/; Max-Age=300; HttpOnly; Secure; SameSite=Lax`}});
+  const stateCookie=owner?DISCORD_OWNER_STATE_COOKIE:DISCORD_STATE_COOKIE;
+  return new Response(null,{status:302,headers:{...security,'Location':url.toString(),'Set-Cookie':`${stateCookie}=${state}.${verifier}; Path=/; Max-Age=300; HttpOnly; Secure; SameSite=Lax`}});
 }
-async function discordLoginCallback(request,env) {
+async function discordLoginCallback(request,env,owner=false) {
   const url=new URL(request.url),state=url.searchParams.get('state')||'',code=url.searchParams.get('code')||'';
-  const stateValue=requestCookie(request,DISCORD_STATE_COOKIE)||'';
+  const stateCookie=owner?DISCORD_OWNER_STATE_COOKIE:DISCORD_STATE_COOKIE;
+  const clearStateCookie=`${stateCookie}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
+  const redirectUri=owner?DISCORD_OWNER_REDIRECT_URI:DISCORD_REDIRECT_URI;
+  const redirect=owner?discordOwnerLoginRedirect:discordLoginRedirect;
+  const stateValue=requestCookie(request,stateCookie)||'';
   const [expectedState,verifier]=stateValue.split('.');
   if(!/^[a-f0-9]{64}$/.test(expectedState||'')||!/^[a-f0-9]{64}$/.test(verifier||'')||!equal(state,expectedState)) {
-    return discordLoginRedirect('discord-error',[clearDiscordStateCookie]);
+    return redirect('discord-error',[clearStateCookie]);
   }
-  if(url.searchParams.has('error'))return discordLoginRedirect('discord-error',[clearDiscordStateCookie]);
-  if(!code||code.length>2048||!env.DISCORD_CLIENT_ID||!env.DISCORD_CLIENT_SECRET)return discordLoginRedirect('discord-error',[clearDiscordStateCookie]);
+  if(url.searchParams.has('error'))return redirect('discord-error',[clearStateCookie]);
+  if(!code||code.length>2048||!env.DISCORD_CLIENT_ID||!env.DISCORD_CLIENT_SECRET)return redirect('discord-error',[clearStateCookie]);
 
   let tokenResponse;
   try {
@@ -138,18 +163,18 @@ async function discordLoginCallback(request,env) {
         client_secret:env.DISCORD_CLIENT_SECRET,
         grant_type:'authorization_code',
         code,
-        redirect_uri:DISCORD_REDIRECT_URI,
+        redirect_uri:redirectUri,
         code_verifier:verifier,
       }),
     });
   } catch(error) {
     console.error('Discord OAuth token request failed.',{name:error?.name});
-    return discordLoginRedirect('discord-error',[clearDiscordStateCookie]);
+    return redirect('discord-error',[clearStateCookie]);
   }
   const tokenData=await tokenResponse.json().catch(()=>null);
   if(!tokenResponse.ok||typeof tokenData?.access_token!=='string') {
     console.error(`Discord OAuth token endpoint returned HTTP ${tokenResponse.status}.`);
-    return discordLoginRedirect('discord-error',[clearDiscordStateCookie]);
+    return redirect('discord-error',[clearStateCookie]);
   }
 
   let userResponse,memberResponse;
@@ -159,24 +184,40 @@ async function discordLoginCallback(request,env) {
     if(userResponse.ok)memberResponse=await fetch(`https://discord.com/api/v10/users/@me/guilds/${DISCORD_GUILD_ID}/member`,{headers});
   } catch(error) {
     console.error('Discord role verification request failed.',{name:error?.name});
-    return discordLoginRedirect('discord-error',[clearDiscordStateCookie]);
+    return redirect('discord-error',[clearStateCookie]);
   }
   if(!userResponse.ok) {
     console.error(`Discord user endpoint returned HTTP ${userResponse.status}.`);
-    return discordLoginRedirect('discord-error',[clearDiscordStateCookie]);
+    return redirect('discord-error',[clearStateCookie]);
   }
   const discordUser=await userResponse.json().catch(()=>null);
-  if(typeof discordUser?.id!=='string'||!/^\d{17,20}$/.test(discordUser.id))return discordLoginRedirect('discord-error',[clearDiscordStateCookie]);
+  if(typeof discordUser?.id!=='string'||!/^\d{17,20}$/.test(discordUser.id))return redirect('discord-error',[clearStateCookie]);
+  if(owner&&discordUser.id!==DISCORD_OWNER_ID)return redirect('discord-error',[clearStateCookie]);
   if(!memberResponse?.ok) {
     if(memberResponse?.status!==404)console.error(`Discord guild member endpoint returned HTTP ${memberResponse?.status || 0}.`);
-    return discordLoginRedirect(memberResponse?.status===404?'role-required':'discord-error',[clearDiscordStateCookie]);
+    return redirect(memberResponse?.status===404?'role-required':'discord-error',[clearStateCookie]);
   }
   const member=await memberResponse.json().catch(()=>null);
   if(!Array.isArray(member?.roles)||!member.roles.includes(DISCORD_REQUIRED_ROLE_ID)) {
-    return discordLoginRedirect('role-required',[clearDiscordStateCookie]);
+    return redirect('role-required',[clearStateCookie]);
   }
 
   const db=env.DB,now=Date.now();
+  if(owner) {
+    let user=await first(db,'SELECT id FROM blog_users WHERE id=?','site-owner');
+    if(!user) {
+      const salt=randomHex(16),unusablePassword=randomHex(32);
+      await run(db,'INSERT OR IGNORE INTO blog_users (id,username,password_hash,password_salt,iterations,display_name,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)','site-owner','ryan',await passwordHash(unusablePassword,salt),salt,PASSWORD_ITERATIONS,'Ryan',now,now);
+      user=await first(db,'SELECT id FROM blog_users WHERE id=?','site-owner');
+    }
+    if(!user)return redirect('discord-error',[clearStateCookie]);
+    const session=randomHex(32);
+    await db.batch([
+      db.prepare('DELETE FROM blog_sessions WHERE expires_at<=?').bind(now),
+      db.prepare('INSERT INTO blog_sessions (token_hash,user_id,created_at,expires_at) VALUES (?,?,?,?)').bind(await sha256(session),user.id,now,now+SESSION_SECONDS*1000),
+    ]);
+    return redirect(null,[clearStateCookie,cookie(session,SESSION_SECONDS,OWNER_SESSION_COOKIE)]);
+  }
   const username=typeof env.BLOG_BOOTSTRAP_USERNAME==='string'&&env.BLOG_BOOTSTRAP_USERNAME.trim()
     ? env.BLOG_BOOTSTRAP_USERNAME.trim().toLowerCase()
     : 'discord-editor';
@@ -186,13 +227,13 @@ async function discordLoginCallback(request,env) {
     await run(db,'INSERT OR IGNORE INTO blog_users (id,username,password_hash,password_salt,iterations,display_name,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)','discord-editor',username,await passwordHash(unusablePassword,salt),salt,PASSWORD_ITERATIONS,'Lennox Publishing',now,now);
     user=await first(db,'SELECT id FROM blog_users WHERE username=?',username);
   }
-  if(!user)return discordLoginRedirect('discord-error',[clearDiscordStateCookie]);
+  if(!user)return redirect('discord-error',[clearStateCookie]);
   const session=randomHex(32);
   await db.batch([
     db.prepare('DELETE FROM blog_sessions WHERE expires_at<=?').bind(now),
     db.prepare('INSERT INTO blog_sessions (token_hash,user_id,created_at,expires_at) VALUES (?,?,?,?)').bind(await sha256(session),user.id,now,now+SESSION_SECONDS*1000),
   ]);
-  return discordLoginRedirect(null,[clearDiscordStateCookie,cookie(session,SESSION_SECONDS,BLOG_SESSION_COOKIE)]);
+  return redirect(null,[clearStateCookie,cookie(session,SESSION_SECONDS,BLOG_SESSION_COOKIE)]);
 }
 function validatePost(input) {
   if(!input||typeof input!=='object')fail(400,'Der Beitrag ist ungültig.');
@@ -266,6 +307,14 @@ export async function handleBlogRequest(request,env) {
     if(!['GET','HEAD'].includes(request.method))checkOrigin(request);
     if(path.startsWith('/api/passkeys/') && request.method === 'POST') return await passkeyRequest(request,env,path.slice('/api/passkeys/'.length));
     if(path === '/api/books' || path.startsWith('/api/books/') || path.startsWith('/api/owner/')) return await manageWebsite(request,env,path);
+    if(path==='/api/auth/discord/owner-start'&&request.method==='GET')return await startDiscordLogin(env,true);
+    if(path==='/api/auth/discord/owner-callback'&&request.method==='GET')return await discordLoginCallback(request,env,true);
+    if(path==='/api/auth/discord/owner-session'&&request.method==='GET'){const user=await ownerSessionUser(request,env.DB);return json({user:user?{username:user.username,displayName:user.display_name}:null});}
+    if(path==='/api/auth/discord/owner-logout'&&request.method==='POST'){
+      const token=requestCookie(request,OWNER_SESSION_COOKIE);
+      if(token&&/^[a-f0-9]{64}$/.test(token))await run(env.DB,'DELETE FROM blog_sessions WHERE token_hash=? AND user_id=?',await sha256(token),'site-owner');
+      return json({ok:true},200,{'Set-Cookie':cookie('',0,OWNER_SESSION_COOKIE)});
+    }
     if(path==='/api/auth/discord/start'&&request.method==='GET')return await startDiscordLogin(env);
     if(path==='/api/auth/discord/callback'&&request.method==='GET')return await discordLoginCallback(request,env);
     if(path==='/api/auth/discord/session'&&request.method==='GET'){const user=await discordSessionUser(request,env.DB);return json({user:user?{username:user.username,displayName:user.display_name}:null});}
@@ -313,14 +362,14 @@ export async function handleBlogRequest(request,env) {
 async function manageWebsite(request,env,path) {
   const db = env.DB, method = request.method;
   if (path.startsWith('/api/owner/')) {
-    const user = await requireUser(request,db);
+    const user = await requireOwnerUser(request,db);
     if (user.id !== 'site-owner') fail(403,'Zugriff nur für die Websiteverwaltung.');
   }
-  if (path === '/api/owner/account' && method === 'GET') return json({editor:env.BLOG_BOOTSTRAP_USERNAME});
+  if (path === '/api/owner/account' && method === 'GET') return json({editor:env.BLOG_BOOTSTRAP_USERNAME || 'discord-editor'});
   if (path === '/api/owner/editor-password' && method === 'PUT') {
     const {password} = await bodyJson(request,4096);
     if (typeof password !== 'string' || password.length < 16 || password.length > 256) fail(400,'Bitte 16 bis 256 Zeichen verwenden.');
-    const editor = await first(db,'SELECT id FROM blog_users WHERE username=?',env.BLOG_BOOTSTRAP_USERNAME);
+    const editor = await first(db,'SELECT id FROM blog_users WHERE username=?',env.BLOG_BOOTSTRAP_USERNAME || 'discord-editor');
     if (!editor || editor.id === 'site-owner') fail(404,'Redaktionskonto nicht gefunden.');
     const salt = randomHex(16), hash = await passwordHash(password,salt);
     await db.batch([

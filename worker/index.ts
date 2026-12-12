@@ -2,6 +2,7 @@ import handler from "vinext/server/fetch-handler";
 import { runWithConnectorBinding } from "../lib/connector-context";
 import type { ConnectorBinding } from "../lib/connector-contract.mjs";
 import { handleBlogRequest } from "../server/blog-service.mjs";
+import { handleDiscordBookInteraction } from "../server/discord-book-commands.mjs";
 
 const worker = {
   fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext<{ CONNECTORS?: ConnectorBinding }>) {
@@ -25,6 +26,8 @@ const worker = {
       };
     }
     return runWithConnectorBinding(binding, async () => {
+      const discordResponse = await handleDiscordBookInteraction(request, env, ctx);
+      if (discordResponse) return discordResponse;
       const response = await handleBlogRequest(request, env);
       if (response) return response;
       if (env.ASSETS) {

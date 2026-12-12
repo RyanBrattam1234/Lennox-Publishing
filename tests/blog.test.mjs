@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,readdirSync} from 'node:fs';
-import {handleBlogRequest,passwordHash,SESSION_COOKIE,BLOG_SESSION_COOKIE} from '../server/blog-service.mjs';
+import {handleBlogRequest,passwordHash,SESSION_COOKIE,BLOG_SESSION_COOKIE,OWNER_SESSION_COOKIE} from '../server/blog-service.mjs';
 import {renderMarkdown} from '../frontend/blog-format.mjs';
 
 function sqliteBinding(){
@@ -19,26 +19,28 @@ async function setup(){
     const headers={cookie,...(method!=='GET'?{origin:'https://lennox-publishing.netlify.app'}:{}),...opts.headers};
     let payload=body;if(body!==undefined&&!(body instanceof Uint8Array)){headers['Content-Type']='application/json';payload=JSON.stringify(body);}
     const response=await handleBlogRequest(new Request('https://lennox-publishing.netlify.app'+path,{method,headers,body:payload}),env);
-    if(opts.rememberCookie){const setCookies=response.headers.getSetCookie?.()||[response.headers.get('set-cookie')||''];const sessionCookie=setCookies.find(value=>value.startsWith(SESSION_COOKIE+'=')||value.startsWith(BLOG_SESSION_COOKIE+'='));if(sessionCookie)cookie=sessionCookie.split(';')[0];}
+    if(opts.rememberCookie){const setCookies=response.headers.getSetCookie?.()||[response.headers.get('set-cookie')||''];const sessionCookie=setCookies.find(value=>value.startsWith(SESSION_COOKIE+'=')||value.startsWith(BLOG_SESSION_COOKIE+'=')||value.startsWith(OWNER_SESSION_COOKIE+'='));if(sessionCookie)cookie=sessionCookie.split(';')[0];}
     return response;
   };
-  const loginWithRoles=async roles=>{
-    const start=await request('/api/auth/discord/start');
+  const loginWithRoles=async(roles,{owner=false,userId='123456789012345678'}={})=>{
+    const start=await request(owner?'/api/auth/discord/owner-start':'/api/auth/discord/start');
     const stateCookie=start.headers.get('set-cookie').split(';')[0];
     const state=new URL(start.headers.get('location')).searchParams.get('state');
     const originalFetch=globalThis.fetch;
     globalThis.fetch=async input=>{
       const url=String(input);
       if(url.endsWith('/oauth2/token'))return Response.json({access_token:'test-access-token'});
-      if(url.endsWith('/users/@me'))return Response.json({id:'123456789012345678',username:'test-editor',global_name:'Test Editor'});
+      if(url.endsWith('/users/@me'))return Response.json({id:userId,username:'test-editor',global_name:'Test Editor'});
       if(url.includes('/users/@me/guilds/'))return Response.json({roles});
       throw new Error('Unexpected mocked Discord URL');
     };
-    try{return await request('/api/auth/discord/callback?state='+state+'&code=test-code','GET',undefined,{headers:{cookie:stateCookie},rememberCookie:true});}
+    const callback=owner?'/api/auth/discord/owner-callback':'/api/auth/discord/callback';
+    try{return await request(callback+'?state='+state+'&code=test-code','GET',undefined,{headers:{cookie:stateCookie},rememberCookie:true});}
     finally{globalThis.fetch=originalFetch;}
   };
   const login=()=>loginWithRoles(['1581006470890389594']);
-  return{DB,env,request,login,loginWithRoles,get cookie(){return cookie;}};
+  const ownerLogin=()=>loginWithRoles(['1581006470890389594'],{owner:true,userId:'1136331830421897326'});
+  return{DB,env,request,login,ownerLogin,loginWithRoles,get cookie(){return cookie;}};
 }
 test('Authentication, real SQLite persistence, drafts, publication, images and revocation',async t=>{
   const c=await setup();t.after(()=>c.DB.sqlite.close());
@@ -124,6 +126,37 @@ test('Owner can change books and revoke editor sessions, editor cannot administe
   assert.equal((await c.request('/api/owner/editor-password','PUT',{password:'new-editor-password'})).status,200);
   assert.equal((await c.request('/api/admin/posts','GET',undefined,{headers:{cookie:editorCookie}})).status,401);
   assert.equal((await c.login()).status,303);
+});
+
+test('Owner Discord OAuth session can manage the same Cloudflare book catalog',async t=>{
+  const c=await setup();t.after(()=>c.DB.sqlite.close());
+  assert.equal((await c.request('/api/owner/books','POST',{})).status,401);
+  const denied=await c.loginWithRoles(['1581006470890389594'],{owner:true});
+  assert.equal(denied.status,303);
+  assert.match(denied.headers.get('location'),/error=discord-error/);
+  assert.equal((await c.request('/api/owner/books','POST',{})).status,401);
+
+  const signedIn=await c.ownerLogin();
+  assert.equal(signedIn.status,303);
+  assert.match(signedIn.headers.get('location'),/\/verwaltung\/$/);
+  assert.match(c.cookie,new RegExp('^'+OWNER_SESSION_COOKIE+'='));
+  const session=await(await c.request('/api/auth/discord/owner-session')).json();
+  assert.equal(session.user.username,'ryan');
+
+  const id=crypto.randomUUID();
+  assert.equal((await c.request('/api/owner/books','POST',{
+    id,title:'Discord und Website',status:'In Entwicklung',subtitle:'Synchron',description:'Ein gemeinsamer Eintrag.',
+  })).status,201);
+  const catalog=await(await c.request('/api/books?catalog=1')).json();
+  const book=catalog.books.find(item=>item.id===id);
+  assert.equal(book.title,'Discord und Website');
+  assert.equal(book.added,true);
+  assert.equal((await c.request('/api/owner/books/'+id,'PUT',{
+    title:'Gemeinsam bearbeitet',status:'Vorschau',subtitle:'Synchron',description:'Aktualisiert.',
+  })).status,200);
+  assert.equal((await(await c.request('/api/books?catalog=1')).json()).books.find(item=>item.id===id).title,'Gemeinsam bearbeitet');
+  assert.equal((await c.request('/api/auth/discord/owner-logout','POST',{})).status,200);
+  assert.equal((await c.request('/api/owner/books','POST',{})).status,401);
 });
 
 test('Only owner publishes additions, repeated submit is safe and legacy catalog stays intact',async t=>{

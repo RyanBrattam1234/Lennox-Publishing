@@ -45,25 +45,41 @@ Für Discord im Cloudflare Worker eine OAuth2-Application anlegen und als Worker
 - `DISCORD_CLIENT_ID`
 - `DISCORD_CLIENT_SECRET` (geheim; niemals ins Repository)
 
-Im Discord Developer Portal als OAuth2 Redirect URI exakt `https://lennox-publishing.netlify.app/api/auth/discord/callback` eintragen. Die Guild- und Rollen-IDs stehen in `server/blog-service.mjs`. Das Redaktionskonto wird beim ersten erfolgreichen Rollen-Login automatisch angelegt; dafür sind keine Passwort-Bootstrap-Werte erforderlich. `BLOG_AUTH_SECRET` und die Owner-Bootstrap-Werte werden weiterhin nur vom getrennten bisherigen Backend für Websiteverwaltung und Passkey-Anmeldung verwendet.
+Im Discord Developer Portal beide OAuth2 Redirect URIs eintragen:
 
-Die produktiven OAuth-Werte werden als GitHub Actions Secrets hinterlegt und beim manuellen Deployment als Cloudflare Worker Secrets gesetzt. Für die getrennte Websiteverwaltung bleiben die vorhandenen Werte im bisherigen Sites-Backend. `.openai/hosting.json` enthält nur Site-Identität und logische Bindungen.
+- `https://lennox-publishing.netlify.app/api/auth/discord/callback` für den Blog Creator
+- `https://lennox-publishing.netlify.app/api/auth/discord/owner-callback` für die Websiteverwaltung
 
-Blog-Creator-Sitzungen verwenden das Cookie `__Host-lennox_blog_oauth_session` (HttpOnly, Secure, SameSite=Lax); in SQLite liegt nur dessen Hash. Die Websiteverwaltung unter `/verwaltung/` behält ihren getrennten bisherigen Zugang. Die API prüft die passende Sitzung bei jedem geschützten Aufruf und erlaubt schreibende Browser-Anfragen nur von den beiden eingerichteten Website-Ursprüngen. Bei einer eigenen Domain muss die Origin-Liste und die Discord Redirect URI angepasst werden.
+Die Guild-, Rollen- und Owner-IDs stehen im Servercode. Das Blog-Redaktionskonto wird beim ersten erfolgreichen Rollen-Login angelegt. Die Websiteverwaltung akzeptiert ausschließlich die festgelegte Discord-ID und erfordert dieselbe Serverrolle. Beide Sitzungen sind getrennt und laufen nach acht Stunden ab.
+
+Die produktiven OAuth-Werte werden als GitHub Actions Secrets hinterlegt und beim manuellen Deployment als Cloudflare Worker Secrets gesetzt. `.openai/hosting.json` enthält nur Site-Identität und logische Bindungen.
+
+Blog-Creator-Sitzungen verwenden `__Host-lennox_blog_oauth_session`; die Websiteverwaltung verwendet das getrennte Cookie `__Host-lennox_owner_session`. Beide sind HttpOnly, Secure und SameSite=Lax; in SQLite liegt nur der jeweilige Sitzungs-Hash. Die Verwaltung ist ausschließlich für die festgelegte Discord-ID zugänglich. Die API prüft die passende Sitzung bei jedem geschützten Aufruf und erlaubt schreibende Browser-Anfragen nur von den eingerichteten Website-Ursprüngen. Bei einer eigenen Domain müssen Origin-Liste und Discord Redirect URIs angepasst werden.
 
 Anmeldeversuche werden über gehashte Benutzer- und Netzwerkkennungen in SQLite begrenzt. Öffentliche Endpunkte liefern ausschließlich veröffentlichte Beiträge und deren Titelbilder. Rohes HTML wird als Text dargestellt; Links erlauben nur HTTP, HTTPS und mailto. Der Editor meldet parallele Änderungen, statt diese still zu überschreiben. Antworten des Blogdienstes werden nicht zwischengespeichert.
 
 ## Cloudflare-Backend einrichten
 
-Die Cloudflare-Datenbank startet absichtlich leer. Alte Blogbeiträge, Entwürfe und Bilder werden nicht übertragen. Die Websiteverwaltung und Buch-APIs bleiben beim bisherigen Backend.
+Die Cloudflare-Datenbank startet absichtlich leer. Alte Blogbeiträge, Entwürfe, Bilder und Buchänderungen werden nicht übertragen. Websiteverwaltung, Blog Creator und Buch-APIs verwenden nach dem Umzug dieselbe neue Datenbank.
 
 1. In Cloudflare unter **Workers & Pages → D1 SQL database** eine Datenbank mit dem Namen `lennox-publishing` erstellen und ihre Datenbank-ID kopieren.
-2. Im GitHub-Repository unter **Settings → Secrets and variables → Actions** diese Repository-Variablen anlegen: `CLOUDFLARE_ACCOUNT_ID` und `CLOUDFLARE_D1_DATABASE_ID`. Als Repository Secrets anlegen: `CLOUDFLARE_API_TOKEN`, `DISCORD_CLIENT_ID` und `DISCORD_CLIENT_SECRET`. Der Cloudflare API-Token muss Workers bearbeiten und D1-Migrationen ausführen dürfen. Secrets niemals in Issues, Chats oder den Quellcode kopieren.
-3. Im Discord Developer Portal als OAuth2 Redirect URI `https://lennox-publishing.netlify.app/api/auth/discord/callback` eintragen. Server- und Rollen-ID sind bereits im Code festgelegt.
-4. In GitHub **Actions → Deploy blog backend to Cloudflare → Run workflow** auswählen. Der Ablauf baut den Worker, spielt die SQL-Migrationen in die neue D1 ein, veröffentlicht den Worker und setzt Discord als Worker Secrets.
-5. Die Blog-Routen `/api/auth/discord/*`, `/api/admin/*`, `/api/blog/*`, `/blog` und `/blog/*` werden über Netlify an den Worker umgeleitet. Die übrigen `/api/*`-Routen bleiben beim bisherigen Backend, damit die getrennte Websiteverwaltung dort verfügbar bleibt.
+2. Im GitHub-Repository unter **Settings → Secrets and variables → Actions** die Repository-Variablen `CLOUDFLARE_ACCOUNT_ID` und `CLOUDFLARE_D1_DATABASE_ID` anlegen. Als Repository Secrets anlegen: `CLOUDFLARE_API_TOKEN`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_APPLICATION_PUBLIC_KEY` und `DISCORD_BOT_TOKEN`. Der Cloudflare API-Token muss Workers bearbeiten und D1-Migrationen ausführen dürfen. Secrets niemals in Issues, Chats oder den Quellcode kopieren.
+3. Im Discord Developer Portal beide OAuth2 Redirect URIs eintragen: `https://lennox-publishing.netlify.app/api/auth/discord/callback` und `https://lennox-publishing.netlify.app/api/auth/discord/owner-callback`.
+4. In GitHub **Actions → Deploy blog backend to Cloudflare → Run workflow** auswählen. Der Ablauf baut den Worker, spielt D1-Migrationen ein, veröffentlicht den Worker, setzt Discord-Worker-Secrets und registriert den Slash-Command.
+5. Netlify leitet Blog- und Verwaltungsrouten an den Worker weiter. Dadurch verwenden die Buchverwaltung im Browser und die Discord-Befehle dieselbe D1-Datenbank; alte Inhalte werden nicht automatisch kopiert.
 
-Die GitHub-Action veröffentlicht nicht automatisch den Netlify-Proxy. Bis Schritt 5 bleibt der bisherige Blog-Backend-Endpunkt aktiv. Der neue Worker heißt `lennox-publishing-blog`.
+Der neue Worker heißt `lennox-publishing-blog`. Für die Discord-Interaktionen muss zusätzlich die angegebene Endpoint URL in den Einstellungen der Discord-Anwendung gespeichert werden.
+
+## Bücher über Discord verwalten
+
+Der Slash-Command läuft direkt im bestehenden Cloudflare Worker und benötigt keinen dauerhaft laufenden Bot-Server. Er verwendet Cloudflare Workers/D1 im bestehenden Hosting und arbeitet innerhalb der jeweiligen Cloudflare-Tarif- und Nutzungslimits. Nur die Discord-Benutzer-ID `1136331830421897326` im Server `1581006180967251990` darf die Befehle ausführen.
+
+1. Im Discord Developer Portal in der vorhandenen Anwendung unter **Bot** einen Bot hinzufügen und den Bot-Token als GitHub Actions Secret `DISCORD_BOT_TOKEN` speichern. Unter **General Information** den **Public Key** als `DISCORD_APPLICATION_PUBLIC_KEY` speichern. Den vorhandenen `DISCORD_CLIENT_ID` wiederverwenden.
+2. Den Bot über **OAuth2 → URL Generator** mit den Scopes `bot` und `applications.commands` in den Discord-Server einladen. Zusätzliche Berechtigungen sind nicht erforderlich.
+3. Als **Interactions Endpoint URL** in der Anwendung `https://lennox-publishing-blog.ryanbrau2.workers.dev/api/discord/interactions` eintragen. Dazu muss `DISCORD_APPLICATION_PUBLIC_KEY` bereits als Secret eingetragen und der Deploy-Workflow erfolgreich gelaufen sein.
+4. In GitHub **Actions → Deploy blog backend to Cloudflare → Run workflow** erneut ausführen. Die Action veröffentlicht `/buch` als Server-Slash-Command im festgelegten Discord-Server.
+
+Verwendung: `/neues buch` erstellt ein Buchprojekt (Titel, Status und Beschreibung erforderlich; Untertitel und Cover optional). `/buch bearbeiten` bietet Buchauswahl und optionale Änderungen inklusive Cover ersetzen/entfernen; `/buch liste` zeigt Bücher und Kennungen. Cover müssen JPG, PNG oder WebP sein und dürfen höchstens 900 KB groß sein. Änderungen landen in derselben D1-Buchdatenbank, die auch die Websiteverwaltung verwendet.
 
 ## Entwicklung und Veröffentlichung
 
@@ -76,9 +92,9 @@ npm run db:generate  # nur nach Schemaänderungen
 npm run build
 ```
 
-Migrationen enthalten ausschließlich Schemaänderungen. Bereits veröffentlichte SQL-Dateien und Drizzle-Metadaten unverändert lassen; weitere Migrationen anhängen. Die Sites-Veröffentlichung spielt neue Migrationen vor dem Backend-Upload ein. Die lokalen Daten unter `.wrangler/` sind von der produktiven Datenbank getrennt und werden nicht eingecheckt.
+Migrationen enthalten ausschließlich Schemaänderungen. Bereits veröffentlichte SQL-Dateien und Drizzle-Metadaten unverändert lassen; weitere Migrationen anhängen. Die GitHub-Action spielt neue Migrationen vor dem Worker-Deployment remote ein. Die lokalen Daten unter `.wrangler/` sind von der produktiven Datenbank getrennt und werden nicht eingecheckt.
 
-Ein Push ins verbundene GitHub-Repository aktualisiert das statische Netlify-Frontend. Die Cloudflare-Backend-Veröffentlichung wird nach dem Einrichten der Repository-Variablen und Secrets manuell über GitHub Actions gestartet. `npm run deploy:cloudflare` baut den Worker, wendet D1-Migrationen remote an und veröffentlicht ihn. Die Datenbank-ID wird über `CLOUDFLARE_D1_DATABASE_ID` übergeben; ein Platzhalter kann nicht produktiv deployed werden.
+Ein Push ins verbundene GitHub-Repository aktualisiert das statische Netlify-Frontend. Die Cloudflare-Backend-Veröffentlichung wird nach dem Einrichten der Repository-Variablen und Secrets manuell über GitHub Actions gestartet. `npm run deploy:cloudflare` baut den Worker, wendet D1-Migrationen remote an und veröffentlicht ihn. Die Workflow-Action setzt auch die Discord-Secrets und registriert die Buchbefehle. Die Datenbank-ID wird über `CLOUDFLARE_D1_DATABASE_ID` übergeben; ein Platzhalter kann nicht produktiv deployed werden.
 
 ## Buchprojekte und Datenschutz
 
