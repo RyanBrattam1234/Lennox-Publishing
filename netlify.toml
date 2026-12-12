@@ -48,6 +48,24 @@
   force = true
 
 [[redirects]]
+  from = "/api/owner/*"
+  to = "https://lennox-publishing-blog.ryanbrau2.workers.dev/api/owner/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/books"
+  to = "https://lennox-publishing-blog.ryanbrau2.workers.dev/api/books"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/books/*"
+  to = "https://lennox-publishing-blog.ryanbrau2.workers.dev/api/books/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/api/blog/*"
   to = "https://lennox-publishing-blog.ryanbrau2.workers.dev/api/blog/:splat"
   status = 200

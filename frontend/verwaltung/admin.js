@@ -5,8 +5,6 @@ function signedOut() {
   el('panel').hidden = el('logout').hidden = true;
   el('login').hidden = false;
   for (const form of document.forms) form.reset();
-  setPasswordVisible(false);
-  selectView('program');
 }
 async function api(path,method='GET',payload) {
   const binary = payload instanceof Blob;
@@ -31,12 +29,13 @@ function showBook() {
   el('cover').reset();
 }
 async function refresh(preferred) {
-  const account = await api('owner/account');
+  const session = await api('auth/discord/owner-session');
+  if (!session.user) { const err=Error('Bitte melde dich mit Discord an.');err.status=401;throw err; }
   books = (await api('books?catalog=1')).books;
   const selected = preferred || el('book').value;
   el('book').replaceChildren(...books.map(book => new Option(book.title,book.id)));
   if (books.some(b => b.id === selected)) el('book').value = selected;
-  el('editor').textContent = account.editor;showBook();
+  showBook();
   el('login').hidden = true;el('panel').hidden = el('logout').hidden = false;
 }
 function bind(id,event,action) {
@@ -48,8 +47,8 @@ function bind(id,event,action) {
   });
 }
 const route = () => 'owner/books/'+el('book').value;
-bind('login','submit',async () => {await api('auth/login','POST',data('login'));el('login').reset();await refresh();});
-bind('logout','click',async () => {await api('auth/logout','POST');signedOut();});
+el('discord-login').addEventListener('click',()=>{window.location.assign(new URL('/api/auth/discord/owner-start',window.location.origin));});
+bind('logout','click',async () => {await api('auth/discord/owner-logout','POST',{});signedOut();});
 el('book').onchange = showBook;
 bind('details','submit',async () => {await api(route(),'PUT',data('details'));await refresh();return 'Buchtext veröffentlicht.';});
 async function prepareCover(file) {
@@ -68,31 +67,12 @@ bind('cover','submit',async () => {
   await api(target+'/cover','PUT',file);await refresh();return 'Cover veröffentlicht.';
 });
 bind('restore','click',async () => {if (!confirm('Das hochgeladene Cover entfernen?')) return;await api(route()+'/cover','DELETE');await refresh();return 'Buchcover aktualisiert.';});
-for (const id of ['reset','self']) bind(id,'submit',async () => {
-  const fields=data(id);
-  if (fields.password!==fields.repeat) throw Error('Die neuen Passwörter stimmen nicht überein.');
-  if (id==='reset' && !confirm('Redaktionspasswort zurücksetzen, Sitzungen beenden und die Passkeys der Redaktion entfernen?')) return;
-  delete fields.repeat;await api(id==='reset'?'owner/editor-password':'admin/password','PUT',fields);
-  el(id).reset();if (id==='self') signedOut();
-  return id==='reset'?'Redaktionspasswort geändert.':'Bitte mit deinem neuen Passwort anmelden.';
-});
-function selectView(id) {
-  for (const button of document.querySelectorAll('[data-view]')) {
-    const active = button.dataset.view === id;
-    button.setAttribute('aria-pressed', String(active));
-    el(button.dataset.view).hidden = !active;
-  }
-}
-for (const button of document.querySelectorAll('[data-view]')) {
-  button.addEventListener('click', () => selectView(button.dataset.view));
-}
-const reveal = document.querySelector('.reveal');
-function setPasswordVisible(visible) {
-  el('password').type = visible ? 'text' : 'password';
-  reveal.textContent = visible ? 'Verbergen' : 'Anzeigen';
-  reveal.setAttribute('aria-pressed', String(visible));
-}
-reveal.addEventListener('click', () => setPasswordVisible(el('password').type === 'password'));
+const authErrors = {
+  'discord-error': 'Die Anmeldung ist fehlgeschlagen oder dieses Discord-Konto ist nicht für die Websiteverwaltung freigeschaltet.',
+  'role-required': 'Du benötigst die freigeschaltete Discord-Rolle, um dich anzumelden.',
+};
+const authError=authErrors[new URLSearchParams(location.search).get('error')];
+if(authError)el('notice').textContent=authError;
 refresh().catch(err=>{signedOut();if(err.status!==401)el('notice').textContent=err.message;});
 
 let pendingId = crypto.randomUUID();
@@ -117,5 +97,3 @@ bind('newbook','submit',async () => {
   await refresh(result.id);
   return 'Buch veröffentlicht. Es erscheint unter „Weitere Bücher“.';
 });
-
-document.addEventListener('lennox:passkey-login',()=>refresh().catch(err=>{el('notice').textContent=err.message;}));
