@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-const placeholder = "00000000-0000-4000-8000-000000000000";
+const placeholder = "1baa5738-b5e9-4d0e-8c1e-37a97e615fc6";
 const databaseId = process.env.CLOUDFLARE_D1_DATABASE_ID;
 if (!databaseId || databaseId === placeholder) {
   throw new Error(
